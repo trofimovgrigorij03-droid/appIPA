@@ -150,13 +150,13 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     func saveCalibration(wood: Wood, a: Double, b: Double, c: Double = 0.0) {
-        let command = String(format: Locale(identifier: "en_US_POSIX"), "A,%d,%.6f,%.6f,%.6f", wood.rawValue, a, b, c)
+        let command = String(format: "A,%d,%.6f,%.6f,%.6f", locale: Locale(identifier: "en_US_POSIX"), wood.rawValue, a, b, c)
         writeCommand(Data(command.utf8))
         calibrationMessage = "Коэффициенты для породы «\(wood.title)» отправлены прибору"
     }
 
     func resetCalibration(wood: Wood) {
-        let command = String(format: Locale(identifier: "en_US_POSIX"), "R,%d", wood.rawValue)
+        let command = String(format: "R,%d", locale: Locale(identifier: "en_US_POSIX"), wood.rawValue)
         writeCommand(Data(command.utf8))
         calibrationMessage = "Сброшена калибровка для породы «\(wood.title)»"
     }
