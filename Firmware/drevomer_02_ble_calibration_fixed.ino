@@ -43,9 +43,11 @@ int rangeIdx = 1;                    // текущий диапазон (по у
 // Щупы: иглы длиной 6 мм, шаг 25 мм. Коэффициенты подбираются калибровкой ИМЕННО для этого шага и глубины.
 const float V_REF = 3.3;          // реальное напряжение между 3V3 и GND платы, В (измерьте мультиметром)
 // Реальные сопротивления опорных резисторов впишите в массив RANGE_R ниже (в Омах, мультиметром).
-// Формула: W = a - b * lg(R / 1 МОм) - TEMP_COEF * (T - 20), порода: 0 сосна, 1 берёза, 2 лиственница
+// Формула: W = a - b * lg(R / 1 МОм) + c * (lg(R / 1 МОм))^2 - TEMP_COEF * (T - 20)
+// Породы: 0 сосна, 1 берёза, 2 лиственница
 float WOOD_A[3] = { 39.2, 38.0, 41.1 };   // влажность при R = 1 МОм
-float WOOD_B[3] = { 7.5, 7.2, 7.8 };      // изменение влажности на каждую декаду сопротивления
+float WOOD_B[3] = { 7.5, 7.2, 7.8 };      // линейный наклон (декада сопротивления)
+float WOOD_C[3] = { 0.0, 0.0, 0.0 };      // квадратичная поправка нелинейности
 const float TEMP_COEF = 0.1;                    // поправка, % на градус относительно 20 °C
 // =====================================================================================================
 
@@ -229,7 +231,7 @@ class CmdCB : public BLECharacteristicCallbacks {
     auto v = c->getValue();
     if (v.length() > 0) {
       String message = String(v.c_str());
-      if (message.startsWith("A,")) {
+      if (message.startsWith("A,") || message.startsWith("R,")) {
         portENTER_CRITICAL(&sndMux);
         strlcpy(pendingCalibrationText, message.c_str(), sizeof(pendingCalibrationText));
         calibrationCoefficientsPending = true;
@@ -310,18 +312,28 @@ void sendCalibrationResult(float resistance, float temperatureC) {
   dataChar->notify();
 }
 
-void saveCalibrationCoefficients(int wood, float a, float b) {
-  if (wood < 0 || wood > 2 || !isfinite(a) || !isfinite(b) ||
-      a < -100.0f || a > 150.0f || b < -100.0f || b > 100.0f) return;
+void saveCalibrationCoefficients(int wood, float a, float b, float c = 0.0f) {
+  if (wood < 0 || wood > 2 || !isfinite(a) || !isfinite(b) || !isfinite(c) ||
+      a < -100.0f || a > 150.0f || b < -100.0f || b > 100.0f || c < -50.0f || c > 50.0f) return;
   WOOD_A[wood] = a;
   WOOD_B[wood] = b;
+  WOOD_C[wood] = c;
   preferences.begin("wood-settings", false);
-  char keyA[8], keyB[8];
+  char keyA[8], keyB[8], keyC[8];
   snprintf(keyA, sizeof(keyA), "a%d", wood);
   snprintf(keyB, sizeof(keyB), "b%d", wood);
+  snprintf(keyC, sizeof(keyC), "c%d", wood);
   preferences.putFloat(keyA, a);
   preferences.putFloat(keyB, b);
+  preferences.putFloat(keyC, c);
   preferences.end();
+}
+
+void resetCalibrationCoefficients(int wood) {
+  const float DEF_A[3] = { 39.2, 38.0, 41.1 };
+  const float DEF_B[3] = { 7.5, 7.2, 7.8 };
+  if (wood < 0 || wood > 2) return;
+  saveCalibrationCoefficients(wood, DEF_A[wood], DEF_B[wood], 0.0f);
 }
 
 void saveWood() {
@@ -408,7 +420,7 @@ int refCount = 0;
 float moistureFromR(float R_ohm, float tComp) {
   int i = (int)currentWood;                       // 0 сосна, 1 берёза, 2 лиственница
   float lg = log10(R_ohm / 1000000.0);
-  return WOOD_A[i] - WOOD_B[i] * lg - TEMP_COEF * (tComp - 20.0);
+  return WOOD_A[i] - WOOD_B[i] * lg + WOOD_C[i] * lg * lg - TEMP_COEF * (tComp - 20.0);
 }
 
 // Одно измерение эталонного образца: 12 отсчётов за ~3 секунды, с автовыбором диапазона, берётся МЕДИАНА
@@ -535,11 +547,13 @@ void setup() {
   currentWood = (WoodType)savedWood;
   soundOn = preferences.getBool("sound", true);
   for (int i = 0; i < 3; i++) {
-    char keyA[8], keyB[8];
+    char keyA[8], keyB[8], keyC[8];
     snprintf(keyA, sizeof(keyA), "a%d", i);
     snprintf(keyB, sizeof(keyB), "b%d", i);
+    snprintf(keyC, sizeof(keyC), "c%d", i);
     WOOD_A[i] = preferences.getFloat(keyA, WOOD_A[i]);
     WOOD_B[i] = preferences.getFloat(keyB, WOOD_B[i]);
+    WOOD_C[i] = preferences.getFloat(keyC, WOOD_C[i]);
   }
   if (digitalRead(BUTTON_PIN) == LOW) {            // кнопка зажата при включении — звук вкл/выкл
     soundOn = !soundOn;
@@ -596,9 +610,14 @@ void loop() {
     strlcpy(command, pendingCalibrationText, sizeof(command));
     calibrationCoefficientsPending = false;
     portEXIT_CRITICAL(&sndMux);
-    int w = -1; float a = 0.0f, b = 0.0f;
-    if (sscanf(command, "A,%d,%f,%f", &w, &a, &b) == 3)
-      saveCalibrationCoefficients(w, a, b);
+    int w = -1; float a = 0.0f, b = 0.0f, c = 0.0f;
+    if (sscanf(command, "A,%d,%f,%f,%f", &w, &a, &b, &c) == 4) {
+      saveCalibrationCoefficients(w, a, b, c);
+    } else if (sscanf(command, "A,%d,%f,%f", &w, &a, &b) == 3) {
+      saveCalibrationCoefficients(w, a, b, 0.0f);
+    } else if (sscanf(command, "R,%d", &w) == 1) {
+      resetCalibrationCoefficients(w);
+    }
   }
 
   // Выбор дерева из приложения

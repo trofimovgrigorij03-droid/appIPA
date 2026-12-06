@@ -149,10 +149,16 @@ final class BLEManager: NSObject, ObservableObject {
         calibrationMessage = "Режим калибровки завершён"
     }
 
-    func saveCalibration(wood: Wood, a: Double, b: Double) {
-        let command = String(format: "A,%d,%.6f,%.6f", wood.rawValue, a, b)
+    func saveCalibration(wood: Wood, a: Double, b: Double, c: Double = 0.0) {
+        let command = String(format: Locale(identifier: "en_US_POSIX"), "A,%d,%.6f,%.6f,%.6f", wood.rawValue, a, b, c)
         writeCommand(Data(command.utf8))
-        calibrationMessage = "Коэффициенты отправлены прибору"
+        calibrationMessage = "Коэффициенты для породы «\(wood.title)» отправлены прибору"
+    }
+
+    func resetCalibration(wood: Wood) {
+        let command = String(format: Locale(identifier: "en_US_POSIX"), "R,%d", wood.rawValue)
+        writeCommand(Data(command.utf8))
+        calibrationMessage = "Сброшена калибровка для породы «\(wood.title)»"
     }
 
     private func parse(_ data: Data) {

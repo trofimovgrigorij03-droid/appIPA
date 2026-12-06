@@ -236,14 +236,19 @@ private struct CalibrationView: View {
 
                 Section {
                     Button {
-                        fitAndSave()
+                        fitAndSaveSelectedWood()
                     } label: {
-                        Label("Рассчитать и записать коэффициенты", systemImage: "checkmark.seal")
+                        Label("Рассчитать и записать для «\(selectedWood.title)»", systemImage: "checkmark.seal")
                     }
-                    .disabled(!Wood.allCases.allSatisfy { wood in
-                        points.filter { $0.wood == wood && $0.isComplete }.count == 3
-                    })
-                    Text("Для каждой породы рассчитывается зависимость по трём точкам. Результат нужно проверить контрольными образцами.")
+                    .disabled(points.filter { $0.wood == selectedWood && $0.isComplete }.count < 2)
+
+                    Button(role: .destructive) {
+                        resetSelectedWood()
+                    } label: {
+                        Label("Сбросить калибровку для «\(selectedWood.title)»", systemImage: "arrow.counterclockwise")
+                    }
+
+                    Text("Можно откалибровать каждую породу отдельно (достаточно 2–3 точек для выбранной породы; по 3 точкам учитывается нелинейность).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -288,36 +293,76 @@ private struct CalibrationView: View {
         notice = "Точка сохранена: \(selectedWood.title), \(selectedStage.title)."
     }
 
-    private func fitAndSave() {
-        for wood in Wood.allCases {
-            let group = points.filter { $0.wood == wood && $0.isComplete }
-            guard group.count == 3 else { continue }
-            let xs = group.compactMap { p -> Double? in
-                guard let r = p.resistance, r > 0 else { return nil }
-                return log10(r / 1_000_000.0)
+    private func resetSelectedWood() {
+        for stage in SampleStage.allCases {
+            let idx = selectedWood.rawValue * 3 + stage.rawValue
+            points[idx].currentMass = nil
+            points[idx].dryMass = nil
+            points[idx].resistance = nil
+            points[idx].temperature = nil
+        }
+        loadMasses()
+        ble.resetCalibration(wood: selectedWood)
+        notice = "Калибровка для «\(selectedWood.title)» сброшена на заводскую."
+    }
+
+    private func fitAndSaveSelectedWood() {
+        let wood = selectedWood
+        let group = points.filter { $0.wood == wood && $0.isComplete }
+        guard group.count >= 2 else {
+            notice = "Нужно минимум 2 точки для «\(wood.title)»."
+            return
+        }
+        let xs = group.compactMap { p -> Double? in
+            guard let r = p.resistance, r > 0 else { return nil }
+            return log10(r / 1_000_000.0)
+        }
+        let ys = group.compactMap { p -> Double? in
+            guard let w = p.moisture, let t = p.temperature else { return nil }
+            return w + 0.1 * (t - 20.0)
+        }
+        guard xs.count == group.count, ys.count == group.count else { return }
+
+        var a = 0.0
+        var b = 0.0
+        var c = 0.0
+
+        if xs.count == 3 {
+            let x0 = xs[0], x1 = xs[1], x2 = xs[2]
+            let y0 = ys[0], y1 = ys[1], y2 = ys[2]
+            let d01 = x0 - x1, d02 = x0 - x2, d12 = x1 - x2
+            if abs(d01) > 1e-4 && abs(d02) > 1e-4 && abs(d12) > 1e-4 {
+                let l0 = y0 / (d01 * d02)
+                let l1 = -y1 / (d01 * d12)
+                let l2 = y2 / (d02 * d12)
+                c = l0 + l1 + l2
+                let slope = -(l0 * (x1 + x2) + l1 * (x0 + x2) + l2 * (x0 + x1))
+                b = -slope
+                a = l0 * x1 * x2 + l1 * x0 * x2 + l2 * x0 * x1
             }
-            let ys = group.compactMap { p -> Double? in
-                guard let w = p.moisture, let t = p.temperature else { return nil }
-                return w + 0.1 * (t - 20.0)
-            }
-            guard xs.count == 3, ys.count == 3 else { continue }
-            let meanX = xs.reduce(0, +) / 3.0
-            let meanY = ys.reduce(0, +) / 3.0
+        }
+
+        if abs(c) > 25.0 || !a.isFinite || !b.isFinite || !c.isFinite || xs.count == 2 {
+            c = 0.0
+            let n = Double(xs.count)
+            let meanX = xs.reduce(0, +) / n
+            let meanY = ys.reduce(0, +) / n
             let denom = xs.reduce(0) { $0 + pow($1 - meanX, 2) }
             guard denom > 0.000001 else {
-                notice = "Для \(wood.title) сопротивления слишком похожи. Повтори замеры на разных образцах."
+                notice = "Для «\(wood.title)» сопротивления слишком похожи. Повтори замеры на разных образцах."
                 return
             }
             let slope = zip(xs, ys).reduce(0.0) { $0 + ($1.0 - meanX) * ($1.1 - meanY) } / denom
-            let a = meanY - slope * meanX
-            let b = -slope
-            guard a.isFinite, b.isFinite, abs(a) <= 100, abs(b) <= 50 else {
-                notice = "Получились подозрительные коэффициенты для \(wood.title). Проверь данные."
-                return
-            }
-            ble.saveCalibration(wood: wood, a: a, b: b)
+            a = meanY - slope * meanX
+            b = -slope
         }
-        notice = "Коэффициенты отправлены в ESP32 и сохранены в памяти прибора."
+
+        guard a.isFinite, b.isFinite, c.isFinite, abs(a) <= 100, abs(b) <= 50, abs(c) <= 25 else {
+            notice = "Получились подозрительные коэффициенты для «\(wood.title)». Проверь данные."
+            return
+        }
+        ble.saveCalibration(wood: wood, a: a, b: b, c: c)
+        notice = "Калибровка для «\(wood.title)» записана в прибор."
     }
 
     private func resistanceText(_ r: Double) -> String {
