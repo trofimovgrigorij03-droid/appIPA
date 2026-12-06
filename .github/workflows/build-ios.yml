@@ -20,15 +20,15 @@ jobs:
 
       - name: Build unsigned iOS app
         run: |
-          xcodebuild \\
-            -project Vlagomer.xcodeproj \\
-            -scheme Vlagomer \\
-            -sdk iphoneos \\
-            -configuration Release \\
-            -derivedDataPath build \\
-            CODE_SIGNING_ALLOWED=NO \\
-            CODE_SIGNING_REQUIRED=NO \\
-            CODE_SIGN_IDENTITY="" \\
+          xcodebuild \
+            -project Vlagomer.xcodeproj \
+            -scheme Vlagomer \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build
 
       - name: Package IPA
