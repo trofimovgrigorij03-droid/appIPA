@@ -7,9 +7,9 @@ targets:
   Vlagomer:
     type: application
     platform: iOS
-    sources:
-      - path: Vlagomer
+    sources: [Vlagomer]
     info:
+      path: Vlagomer/Info.plist
       properties:
         CFBundleDisplayName: Влагомер
         NSBluetoothAlwaysUsageDescription: Подключение к влагомеру древесины по Bluetooth.
